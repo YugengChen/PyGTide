@@ -62,6 +62,23 @@ python scripts/compute_m2_fes2022_rmse_and_dissipation.py \
 The base evaluator `scripts/prepare_fes2022_reference.py` is included and is
 imported by the wrapper script.
 
+To restrict the RMSE to the cells that take part in the model computation
+(`h_b > 0` and `zeta` not identically zero in the fit window), use the v1.1
+script with the same inputs:
+
+```bash
+python scripts/compute_m2_fes2022_rmse_computational_mask.py \
+    --output-dir output \
+    --summary diagnostics/rmse_summary_fes_m2_computational_mask.txt \
+    --fes-m2-file <path_to_fes2022b_m2_file> \
+    --rtopo-file <path_to_rtopo_bedrock_file> \
+    RB_6:6 RB_12:12 RB_30:30 RB_60:60
+```
+
+It writes the summary table plus a `.csv` file (computational and `h_b > 0`
+support; global, deep, shallow and five ocean sectors) and a `.json` file with
+cell counts and inputs.
+
 ## File Integrity
 
 Use `checksums.sha256` or `MANIFEST.tsv` to verify downloaded files:

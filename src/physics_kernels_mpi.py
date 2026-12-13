@@ -291,8 +291,24 @@ def update_velocity_correction(u_star, v_star, d_zeta, mask, u_new, v_new, g, dt
                 v_new[j, i] = v_star[j, i] - coeff * grad_y
             else: v_new[j, i] = 0.0
 
+# compute_dissipation_diagnostics is split into a face stage and a centre stage.
+# The centre stage needs the v-face values at row j-1. On the first interior row of
+# every MPI rank except the southernmost one, that row is the south halo, which the
+# face stage does not compute; the halo is filled from the southern neighbour
+# between the two stages (see compute_dissipation_diagnostics below).
+#
+# Signed work. Each face term is the rate of work done by the flow against the
+# force, rho*H_face*u*(-a), with its sign kept (positive = energy sink, negative =
+# the force supplies energy to the flow); v1.0 took |.|, which counted
+# negative wave-drag and viscous work as dissipation.
+#   bottom: rho*r*|u|*u^2 (or the Manning form), non-negative by construction;
+#   wave:   rho*s*u*(C_xx*u + C_xy*v), sign set by the cross term C_xy; the power
+#           cap of apply_implicit_coriolis_friction (condition on |power|, scale
+#           cap/|power|) is applied with the sign kept, but on the state rather
+#           than the predictor velocities;
+#   visc:   -rho*H_face*u*visc_u, where visc_u is the viscous acceleration.
 @jit(nopython=True, cache=True, fastmath=True, parallel=True)
-def compute_dissipation_diagnostics(u, v, H, mask, C_xx, C_yy, C_xy, visc_u_input, visc_v_input, r_fric, rho_w, enable_cap, cap_val, wave_drag_scale, use_manning, manning_n, j_start, j_end):
+def compute_dissipation_face_terms(u, v, H, mask, C_xx, C_yy, C_xy, visc_u_input, visc_v_input, r_fric, rho_w, enable_cap, cap_val, wave_drag_scale, use_manning, manning_n, j_start, j_end):
     ny, nx = u.shape
     d_bot_u = np.zeros((ny, nx)); d_wave_u = np.zeros((ny, nx)); d_visc_u = np.zeros((ny, nx))
     d_bot_v = np.zeros((ny, nx)); d_wave_v = np.zeros((ny, nx)); d_visc_v = np.zeros((ny, nx))
@@ -308,12 +324,15 @@ def compute_dissipation_diagnostics(u, v, H, mask, C_xx, C_yy, C_xy, visc_u_inpu
                 speed_u = np.sqrt(u[j, i]**2 + v_avg**2)
                 if use_manning: stress = rho_w * g * manning_n**2 * speed_u * u[j, i] / (h_u**0.3333333)
                 else: stress = rho_w * r_fric * speed_u * u[j, i]
-                d_bot_u[j, i] = np.abs(stress * u[j, i])
+                d_bot_u[j, i] = stress * u[j, i]
                 Cxx_u = 0.5 * (C_xx[j, i] + C_xx[j, i_east]); Cxy_u = 0.5 * (C_xy[j, i] + C_xy[j, i_east])
                 drag_x_acc = (Cxx_u * u[j, i] + Cxy_u * v_avg) / h_u * wave_drag_scale
-                raw_power = np.abs(rho_w * h_u * u[j, i] * drag_x_acc)
-                d_wave_u[j, i] = cap_val if (enable_cap and raw_power > cap_val) else raw_power
-                d_visc_u[j, i] = np.abs(rho_w * h_u * visc_u_input[j, i] * u[j, i])
+                wave_power = rho_w * h_u * u[j, i] * drag_x_acc
+                abs_power = np.abs(wave_power)
+                if enable_cap and abs_power > cap_val and abs_power > 1e-12:
+                    wave_power *= cap_val / abs_power
+                d_wave_u[j, i] = wave_power
+                d_visc_u[j, i] = -rho_w * h_u * visc_u_input[j, i] * u[j, i]
     for j in prange(j_start, j_end):
         for i in range(nx):
             j_north = j + 1
@@ -325,12 +344,20 @@ def compute_dissipation_diagnostics(u, v, H, mask, C_xx, C_yy, C_xy, visc_u_inpu
                 speed_v = np.sqrt(u_avg**2 + v[j, i]**2)
                 if use_manning: stress = rho_w * g * manning_n**2 * speed_v * v[j, i] / (h_v**0.3333333)
                 else: stress = rho_w * r_fric * speed_v * v[j, i]
-                d_bot_v[j, i] = np.abs(stress * v[j, i])
+                d_bot_v[j, i] = stress * v[j, i]
                 Cyy_v = 0.5 * (C_yy[j, i] + C_yy[j_north, i]); Cxy_v = 0.5 * (C_xy[j, i] + C_xy[j_north, i])
                 drag_y_acc = (Cxy_v * u_avg + Cyy_v * v[j, i]) / h_v * wave_drag_scale
-                raw_power = np.abs(rho_w * h_v * v[j, i] * drag_y_acc)
-                d_wave_v[j, i] = cap_val if (enable_cap and raw_power > cap_val) else raw_power
-                d_visc_v[j, i] = np.abs(rho_w * h_v * visc_v_input[j, i] * v[j, i])
+                wave_power = rho_w * h_v * v[j, i] * drag_y_acc
+                abs_power = np.abs(wave_power)
+                if enable_cap and abs_power > cap_val and abs_power > 1e-12:
+                    wave_power *= cap_val / abs_power
+                d_wave_v[j, i] = wave_power
+                d_visc_v[j, i] = -rho_w * h_v * visc_v_input[j, i] * v[j, i]
+    return d_bot_u, d_wave_u, d_visc_u, d_bot_v, d_wave_v, d_visc_v
+
+@jit(nopython=True, cache=True, fastmath=True, parallel=True)
+def compute_dissipation_center_terms(d_bot_u, d_wave_u, d_visc_u, d_bot_v, d_wave_v, d_visc_v, mask, j_start, j_end):
+    ny, nx = mask.shape
     D_bot = np.zeros((ny, nx)); D_wave = np.zeros((ny, nx)); D_visc = np.zeros((ny, nx))
     for j in prange(j_start, j_end):
         for i in range(nx):
@@ -352,6 +379,30 @@ def compute_dissipation_diagnostics(u, v, H, mask, C_xx, C_yy, C_xy, visc_u_inpu
                 D_wave[j, i] = wave_u_term + wave_v_term
                 D_visc[j, i] = visc_u_term + visc_v_term
     return D_bot, D_wave, D_visc
+
+
+def compute_dissipation_diagnostics(u, v, H, mask, C_xx, C_yy, C_xy, visc_u_input, visc_v_input, r_fric, rho_w, enable_cap, cap_val, wave_drag_scale, use_manning, manning_n, j_start, j_end, mpi=None):
+    """Cell-centre dissipation densities D_bot, D_wave, D_visc (W/m^2).
+
+    Signed work: positive = energy sink, negative = energy supplied to the flow
+    (see compute_dissipation_face_terms). D_bot >= 0; D_wave and D_visc can be
+    negative locally. visc_u_input/visc_v_input must be the most recent viscous
+    accelerations (visc_u_old/visc_v_old after the AB3 history rotation in
+    main_mpi.py).
+
+    Face values are computed on owned rows. With MPI (mpi given), the v-face
+    terms are halo-exchanged before averaging to cell centres, so that the first
+    interior row of each rank receives the south v-face computed by its southern
+    neighbour; the result is then independent of the domain decomposition.
+    Collective when mpi is given: every rank must call it.
+    """
+    d_bot_u, d_wave_u, d_visc_u, d_bot_v, d_wave_v, d_visc_v = compute_dissipation_face_terms(
+        u, v, H, mask, C_xx, C_yy, C_xy, visc_u_input, visc_v_input, r_fric, rho_w,
+        enable_cap, cap_val, wave_drag_scale, use_manning, manning_n, j_start, j_end)
+    if mpi is not None:
+        mpi.halo_exchange_multiple([d_bot_v, d_wave_v, d_visc_v])
+    return compute_dissipation_center_terms(d_bot_u, d_wave_u, d_visc_u, d_bot_v, d_wave_v, d_visc_v,
+                                            mask, j_start, j_end)
 
 # [KEEP] apply_shapiro_filter_zeta
 @jit(nopython=True, cache=True, fastmath=True, parallel=True)

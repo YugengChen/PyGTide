@@ -62,7 +62,7 @@ https://doi.org/10.1038/s41561-019-0510-8, 2020.
 Files in `drag/` contain the precomputed internal-tide wave-drag tensor fields
 used by the experiments. They were generated within the PyGTide preprocessing
 workflow from the experiment geometry and stratification inputs. The model uses
-these tensors with `wave_drag_scale = 1.3` and excludes wave drag in water
+these tensors with `wave_drag_scale = 1.7` and excludes wave drag in water
 shallower than 100 m in the supplied configuration.
 
 Relevant method/data references include:

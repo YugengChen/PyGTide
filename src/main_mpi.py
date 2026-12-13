@@ -594,13 +594,15 @@ def main():
                 # Compute total global dissipation
                 global_diss_total = None
                 if heartbeat_with_diss:
+                    # Signed work; visc_*_old is the most recent viscous acceleration
+                    # (after the AB3 history rotation curr_visc_* holds older values).
                     d_bot, d_wave, d_visc = compute_dissipation_diagnostics(
                         u, v, grid.H, grid.mask, grid.C_xx, grid.C_yy, grid.C_xy,
-                        curr_visc_u, curr_visc_v,
+                        visc_u_old, visc_v_old,
                         Config.r_fric, Config.rho_w, Config.enable_drag_cap, Config.drag_cap_value,
                         Config.wave_drag_scale,
                         use_manning, Config.manning_n,
-                        j_start, j_end
+                        j_start, j_end, mpi=mpi
                     )
                     # Sum dissipation over local domain (W) and convert to TW
                     local_diss_total = np.sum(
@@ -790,13 +792,15 @@ def main():
 
                 stage.start("output_frame", extra=f"step={step}, sim_t={t:.1f}s")
                 timer.start('output')
+                # Signed work; visc_*_old is the most recent viscous acceleration
+                # (after the AB3 history rotation curr_visc_* holds older values).
                 d_bot, d_wave, d_visc = compute_dissipation_diagnostics(
                     u, v, grid.H, grid.mask, grid.C_xx, grid.C_yy, grid.C_xy,
-                    curr_visc_u, curr_visc_v,
+                    visc_u_old, visc_v_old,
                     Config.r_fric, Config.rho_w, Config.enable_drag_cap, Config.drag_cap_value,
                     Config.wave_drag_scale,
                     use_manning, Config.manning_n,
-                    j_start, j_end
+                    j_start, j_end, mpi=mpi
                 )
                 io_manager.save_frame(t, zeta, u, v, curr_visc_u, curr_visc_v,
                                      d_bot, d_wave, d_visc,

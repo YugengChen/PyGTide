@@ -27,6 +27,17 @@ class ParallelIO:
                  'dissip_bot', 'dissip_wave', 'dissip_visc',
                  'visc_u_old', 'visc_u_old2', 'visc_v_old', 'visc_v_old2']
 
+    # Dissipation diagnostics are signed work (since v1.1); frames written by
+    # v1.0 hold |work| and have no 'dissipation_convention' attribute.
+    DISSIP_CONVENTION = "signed_work"
+    DISSIP_ATTRS = {
+        'dissip_bot': "bottom-friction dissipation",
+        'dissip_wave': "internal-wave-drag dissipation",
+        'dissip_visc': "horizontal viscous dissipation",
+    }
+    DISSIP_COMMENT = ("Rate of work done by the flow against the force, per unit area; "
+                      "positive = energy sink, negative = energy supplied to the flow.")
+
     def __init__(self, mpi_manager, grid, output_dir, start_time, **_kwargs):
         self.mpi = mpi_manager
         self.output_dir = output_dir
@@ -150,6 +161,7 @@ class ParallelIO:
             nc = netCDF4.Dataset(write_path, 'w', format='NETCDF4')
             nc.description = "Global Tide Model Output"
             nc.base_date = str(self.start_time)
+            nc.dissipation_convention = self.DISSIP_CONVENTION
             nc.createDimension('time', None)
             nc.createDimension('y', self.mpi.global_ny)
             nc.createDimension('x', self.mpi.global_nx)
@@ -157,8 +169,12 @@ class ParallelIO:
             t_var.units = "seconds since base_date"
             t_var[0] = t_val
             for name in self.VAR_NAMES:
-                nc.createVariable(name, 'f4', ('time', 'y', 'x'),
-                                  zlib=False, fill_value=1e20)
+                var = nc.createVariable(name, 'f4', ('time', 'y', 'x'),
+                                        zlib=False, fill_value=1e20)
+                if name in self.DISSIP_ATTRS:
+                    var.long_name = self.DISSIP_ATTRS[name]
+                    var.units = "W m-2"
+                    var.comment = self.DISSIP_COMMENT
 
         for i, (var_name, arr_full) in enumerate(vars_to_save):
             var_t0 = time.time()

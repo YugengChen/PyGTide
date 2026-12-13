@@ -1,4 +1,4 @@
-# PyGTide v1.0
+# PyGTide v1.1
 
 PyGTide is a Python/MPI global barotropic tide model on a rotated-pole
 latitude-longitude grid, with a semi-implicit free-surface solver,
@@ -7,6 +7,63 @@ self-attraction and loading (SAL), and parameterised internal-tide wave drag.
 This repository contains the PyGTide source code, configuration template,
 documentation, and FES2022b evaluation scripts used for the global M2 tide
 experiments archived with the manuscript.
+
+## Changes in v1.1
+
+v1.1 revises only quantities that do not take part in the model computation:
+the dissipation diagnostics, which are evaluated for output and logging, and
+the FES2022b M2 RMSE evaluation, whose point selection is made consistent with
+the model's computational domain. The physical computation is unchanged: the
+governing equations, bottom friction, wave drag, self-attraction and loading,
+and the numerical scheme are as in v1.0, and so is the prognostic solution
+(`zeta`, `u`, `v`).
+
+- **Dissipation diagnostics: MPI halo fix and signed work**
+  (`src/physics_kernels_mpi.py`, `src/main_mpi.py`, `src/io_mpi.py`). The
+  bottom-friction, wave-drag and viscous dissipation fields (`dissip_bot`,
+  `dissip_wave`, `dissip_visc`) are computed for output and logging only and do
+  not feed back into the model integration. Two problems are corrected:
+  - *MPI halo.* `compute_dissipation_diagnostics` averages the v-face terms to
+    cell centres using the face at row `j-1`. On the first interior row of each
+    MPI rank (except the southernmost) that face lies in the south halo, which
+    was not filled, so the dissipation was underestimated on those rows and
+    depended on the domain decomposition. The kernel is now split into a face
+    stage and a centre stage, with a halo exchange of the v-face terms in
+    between; the result is independent of the number of MPI ranks.
+  - *Signed work.* Each face term was stored as the absolute value of the work
+    done by the flow against the force, so negative work was counted as
+    dissipation. The sign is now kept: positive values are energy sinks,
+    negative values mean that the force supplies energy to the flow.
+    Bottom-friction dissipation is non-negative by construction and unchanged.
+    Wave-drag work, `rho*s*u*(C_xx*u + C_xy*v)` on u faces and the analogous
+    term on v faces, can be negative where the cross term `C_xy` dominates;
+    viscous work, `-rho*H*u*a_visc` with the viscous acceleration `a_visc`, can
+    be negative where the viscous stress accelerates the local flow. The
+    diagnostics also use the most recent viscous acceleration (`visc_u_old`,
+    `visc_v_old` after the Adams-Bashforth history rotation) instead of
+    `curr_visc_u`/`curr_visc_v`, which at that point hold the value from two
+    time steps earlier.
+
+  Because negative work was counted as dissipation, the v1.0 diagnostics could
+  overestimate the wave-drag dissipation, even though the halo issue alone led
+  to an underestimate. Future simulations may therefore consider a larger
+  wave-drag coefficient (`wave_drag_scale`) where the coefficient is chosen with
+  reference to the diagnosed wave-drag dissipation. This concerns the diagnosed
+  values only: the friction and wave-drag forces in the momentum equations, and
+  hence the simulated tides (`zeta`, `u`, `v`), are unchanged. Output frames
+  carry the global attribute `dissipation_convention = "signed_work"` and
+  `long_name`, `units` and `comment` attributes on the dissipation fields;
+  frames without this attribute (v1.0) hold absolute values.
+- **RMSE on the computational wet domain**
+  (`scripts/compute_m2_fes2022_rmse_computational_mask.py`, new). The v1.0
+  evaluation selects points with `h_b > 0` in the bathymetry file, which
+  includes cells that the model removes at start-up (isolated-cell cleanup) and
+  that keep `zeta = 0`. The new script evaluates only cells that take part in
+  the model computation (`h_b > 0` and `zeta` not identically zero in the fit
+  window); all other choices (fit window, harmonic analysis, bilinear FES2022b
+  interpolation, depth bins, area weights, metrics) are unchanged. It also
+  reports the `h_b > 0` values, which reproduce the v1.0 script, and a global
+  value and five ocean sectors.
 
 ## Input Data
 
@@ -126,6 +183,22 @@ python scripts/compute_m2_fes2022_rmse_and_dissipation.py \
     RB_6:6 RB_12:12 RB_30:30 RB_60:60 RR_30:30 GB_30:30 GR_30:30
 ```
 
+To evaluate only the cells that take part in the model computation (v1.1),
+run:
+
+```bash
+python scripts/compute_m2_fes2022_rmse_computational_mask.py \
+    --output-dir output \
+    --summary diagnostics/rmse_summary_fes_m2_computational_mask.txt \
+    --fes-m2-file <path_to_fes2022b_m2_file> \
+    --rtopo-file <path_to_rtopo_bedrock_file> \
+    RB_6:6 RB_12:12 RB_30:30 RB_60:60
+```
+
+Pass `--legacy-reference diagnostics/rmse_summary_fes_m2.txt` to check that its
+`h_b > 0` values reproduce the summary of the first script. The summary has no
+dissipation columns; mean dissipation comes from the first script.
+
 See `RUNNING.md` for more details.
 
 ## Citation
@@ -154,5 +227,10 @@ sha256sum -c checksums.sha256
 The checksums of the documentation, configuration and code files refer to the
 archived versions. Repository versions of `README.md`, `RUNNING.md`,
 `configs/config.toml`, `src/README.md`, `src/config_mpi.py` and the two
-`scripts/` files differ in comments, documentation and default settings only;
-the model and evaluation algorithms are unchanged.
+v1.0 `scripts/` files differ in comments, documentation and default settings
+only. In v1.1, `src/physics_kernels_mpi.py`, `src/main_mpi.py` and
+`src/io_mpi.py` contain the dissipation-diagnostic changes (halo fix and signed
+work) and differ from the archived files, and
+`scripts/compute_m2_fes2022_rmse_computational_mask.py` is not part of the
+archive; the archived dissipation diagnostics were computed before these
+changes (absolute values, halo issue).

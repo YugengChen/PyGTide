@@ -44,7 +44,7 @@ smag_constant   = 0.2
 
 [internal_tide]
 enable_wave_drag = true
-wave_drag_scale  = 1.3
+wave_drag_scale  = 1.7
 wave_drag_min_depth = 100.0
 # Upper bound on the local wave-drag power (W m-2). Weak-topography linear theory
 # is known to strongly overestimate local dissipation over supercritical steep
